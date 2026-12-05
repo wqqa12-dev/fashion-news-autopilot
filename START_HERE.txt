@@ -1,0 +1,22 @@
+FASHION SIGNAL / 실제 연결 시작하기
+
+[현재 완료]
+- 하루 2회 자동 실행 워크플로
+- RSS 수집/AI 편집/5장 렌더링 소스
+- 7일 검수 후 자동 게시 전환
+- Instagram Carousel API 발행 코드
+- 모의 테스트 8종 통과 (실제 계정 API 시험은 미완료)
+
+[계정에서 필요한 설정]
+1. GitHub 공개 저장소 fashion-news-autopilot 생성 → ZIP 내용 업로드
+2. Settings > Pages > Source = GitHub Actions
+3. Secrets에 OPENAI_API_KEY, IG_USER_ID, INSTAGRAM_ACCESS_TOKEN 등록
+4. Variables에 PUBLIC_BASE_URL 설정
+5. Actions > Fashion News — twice daily > Run workflow > generate
+6. Pages 주소에서 5장 이미지와 출처 검수
+7. 첫 7일간 승인된 카드만 Run workflow > publish + post_id 로 발행
+8. 7일이 지나면 예약 실행에서 자동 발행
+9. 장기 운영하려면 Meta 토큰 자동 갱신용 GH_SECRETS_PAT 설정 또는 갱신 관리
+
+실제 비밀번호/API 키를 채팅에 붙여 넣지 마세요.
+자세한 내용은 README.md 참고.
