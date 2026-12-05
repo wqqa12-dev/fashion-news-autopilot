@@ -1,0 +1,141 @@
+name: Fashion News — twice daily
+
+on:
+  schedule:
+    # GitHub cron uses UTC: 08:30 KST and 18:30 KST
+    - cron: '30 23 * * *'
+    - cron: '30 9 * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "generate = preview; publish = manually approve and publish a generated post"
+        required: true
+        type: choice
+        options:
+          - generate
+          - publish
+        default: generate
+      post_id:
+        description: "Only for publish: YYYYMMDD-am or YYYYMMDD-pm; cannot publish DEMO"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: fashion-signal-pipeline
+  cancel-in-progress: false
+
+jobs:
+  create-and-publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    env:
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      OPENAI_MODEL: ${{ vars.OPENAI_MODEL || 'gpt-4.1-mini' }}
+      IG_USER_ID: ${{ secrets.IG_USER_ID }}
+      INSTAGRAM_ACCESS_TOKEN: ${{ secrets.INSTAGRAM_ACCESS_TOKEN }}
+      GH_SECRETS_PAT: ${{ secrets.GH_SECRETS_PAT }}
+      GRAPH_API_VERSION: ${{ vars.GRAPH_API_VERSION || 'v26.0' }}
+      PUBLIC_BASE_URL: ${{ vars.PUBLIC_BASE_URL }}
+      NEWS_BRAND: ${{ vars.NEWS_BRAND || 'FASHION SIGNAL' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: true
+
+      - name: Install Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - name: Install Korean font and GitHub CLI
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y fonts-noto-cjk gh
+          fc-cache -f >/dev/null
+          pip install -r requirements.txt
+
+      - name: Generate news + carousel (never publish in the 7-day pilot)
+        id: generate
+        if: github.event_name == 'schedule' || inputs.mode != 'publish'
+        run: python app.py generate
+
+      - name: Persist review cards and deduplication state
+        if: steps.generate.outcome == 'success'
+        run: |
+          git config user.name 'fashion-signal-bot'
+          git config user.email 'github-actions[bot]@users.noreply.github.com'
+          git add site/ data/state.json
+          git diff --staged --quiet || git commit -m 'news: generate scheduled fashion cards'
+          git push
+
+      - name: Configure GitHub Pages
+        if: steps.generate.outcome == 'success'
+        uses: actions/configure-pages@v5
+
+      - name: Upload public image site
+        if: steps.generate.outcome == 'success'
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+
+      - name: Deploy public preview site
+        id: deploy
+        if: steps.generate.outcome == 'success'
+        uses: actions/deploy-pages@v4
+
+      - name: Automatically publish after 7-day pilot
+        if: steps.generate.outputs.auto_publish == 'true'
+        env:
+          POST_ID: ${{ steps.generate.outputs.post_id }}
+          DEPLOY_URL: ${{ steps.deploy.outputs.page_url }}
+        run: |
+          python app.py publish --post-id "$POST_ID" --base-url "${PUBLIC_BASE_URL:-$DEPLOY_URL}"
+          python app.py refresh-token
+
+      - name: Manually publish reviewed post
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'publish'
+        env:
+          POST_ID: ${{ inputs.post_id }}
+        run: |
+          if [ -z "$POST_ID" ]; then
+            echo 'Enter post_id from review URL (example 20261122-am)'; exit 1
+          fi
+          if [ -z "$PUBLIC_BASE_URL" ]; then
+            echo 'Configure PUBLIC_BASE_URL in GitHub Variables first.'; exit 1
+          fi
+          python app.py publish --post-id "$POST_ID" --base-url "$PUBLIC_BASE_URL"
+
+      - name: Persist publish results and refreshed token timestamps
+        if: steps.generate.outputs.auto_publish == 'true' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'publish')
+        run: |
+          git config user.name 'fashion-signal-bot'
+          git config user.email 'github-actions[bot]@users.noreply.github.com'
+          git add data/state.json
+          git diff --staged --quiet || git commit -m 'news: record Instagram publication'
+          git push
+
+      - name: Notify failure via Discord (optional)
+        if: failure()
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: |
+          if [ -z "$DISCORD_WEBHOOK_URL" ]; then
+            echo 'Workflow failed. Set DISCORD_WEBHOOK_URL to enable Discord error notifications.'
+            exit 0
+          fi
+          python - <<'PY'
+          import os,json,urllib.request
+          url=os.environ['DISCORD_WEBHOOK_URL']
+          run_url=f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+          payload=json.dumps({'content':'⚠️ FASHION SIGNAL 자동 게시 파이프라인 실패. 로그를 확인하세요: '+run_url}).encode()
+          urllib.request.urlopen(urllib.request.Request(url,data=payload,headers={'Content-Type':'application/json'},method='POST'),timeout=15).read()
+          PY
